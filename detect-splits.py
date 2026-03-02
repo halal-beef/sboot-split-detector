@@ -19,6 +19,7 @@ class BlTypes(Enum):
 BLOCK_SIZE = 512
 LK_SIZE = 0x280000
 UBOOT_SIZE = 0x180000
+UBOOT_SIZE_2 = 0xD1000
 
 sboot_bytes = None
 
@@ -27,6 +28,7 @@ def write_u32(value):
 
 def detect_regions():
     is_lk = b"Samsung LK Boot" in sboot_bytes
+    is_exy7 = b"EXYNOS7" in sboot_bytes
 
     bl1_blocks = struct.unpack('<I', sboot_bytes[0:4])[0]
     bl1_size = bl1_blocks * BLOCK_SIZE
@@ -105,7 +107,14 @@ def detect_regions():
 
             start = idx + sig_size + 16
 
-            if start % 0x1000 != 0: # Discard some random sig at EOF
+            if len(offsets) != 0:
+                if start - offsets[-1] < 0x1000:
+                    continue
+
+            # Align
+            start = (start + 0xFFF) & ~0xFFF
+
+            if start >= len(sboot_bytes):
                 continue
 
             print(f"Type {sign_footers.index(sign_footer)} sign footer found at 0x{start:X}")
@@ -114,6 +123,11 @@ def detect_regions():
 
 
     bl_size = UBOOT_SIZE
+
+    if is_exy7:
+        bl_size = UBOOT_SIZE_2
+        print()
+        print("Exynos7 bootloader detected! Set new U-BOOT Size")
 
     print()
     if is_lk:
@@ -126,10 +140,25 @@ def detect_regions():
 
     bl_start = offsets[0]
 
-    for i in range(offsets[0], len(sboot_bytes) - offsets[0]):
+    i = offsets[0]
+
+    while i < len(sboot_bytes) - offsets[0]:
         if sboot_bytes[i:i + 1] != b"\x00":
+            if i % 0x200 != 0:
+                print(f"Removed false sign footer in area 0x{i:X}")
+                print()
+
+                offsets.pop(0)
+                if not offsets:
+                    break
+
+                i = offsets[0]
+                continue
+
             bl_start = i
             break
+
+        i += 1
 
     print("Splits: ")
 
@@ -144,6 +173,9 @@ def detect_regions():
             splits.append([splits[i + 1][1], offset])
 
     for i, split in enumerate(splits):
+        if split[0] > split[1]:
+            break
+
         try:
             if i == BlTypes.MAIN_BL.value:
                 if is_lk:
